@@ -1,0 +1,84 @@
+import json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
+from pathlib import Path
+from unittest import mock
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import radar
+
+
+def post(pid, text):
+    return {"id": pid, "text": text, "author": {"screen_name": "someone"}, "likes": 3, "created_timestamp": 100}
+
+
+def verdict(pid, prompt, ok=True):
+    return {"id": pid, "is_prompt": ok, "title": "T", "category": "coding", "prompt": prompt}
+
+
+class Radar(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = mock.patch.object(radar, "DB", Path(self.tmp.name) / "t.db")
+        p.start()
+        self.addCleanup(p.stop)
+        self.c = radar.db()
+        self.addCleanup(self.c.close)
+
+    def state(self, pid):
+        return self.c.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
+
+    def test_save_once_and_filter(self):
+        self.assertTrue(radar.save(self.c, post("1", "My prompt: do X"), "account"))
+        self.assertFalse(radar.save(self.c, post("1", "My prompt: do X"), "account"))
+        radar.save(self.c, post("2", "Lovely weather"), "account")
+        self.assertEqual(self.state("2")["state"], "filtered")
+
+    def test_verdicts_duplicates_and_invented_text(self):
+        for i in "1234":
+            radar.save(self.c, post(i, "My prompt: Plan first,\nthen code"), "account")
+        ask = lambda b: [verdict("4", "Plan first, then code"), verdict("3", "plan first, THEN code"),
+                         verdict("2", "", False)]
+        counts, errors = radar.classify(self.c, 10, ask)
+        self.assertEqual((counts["kept"], counts["rejected"], errors), (2, 1, []))
+        self.assertEqual(self.state("3")["prompt"], self.state("3")["text"])  # not verbatim: full post kept
+        self.assertEqual(self.state("1")["state"], "pending")  # skipped by Claude: retried later
+        radar.classify(self.c, 10, lambda b: [verdict("1", "Plan first, then code")])
+        self.assertEqual(self.state("1")["state"], "duplicate")
+
+    def test_claude_failure_keeps_posts(self):
+        radar.save(self.c, post("1", "prompt: x"), "account")
+        def boom(_): raise RuntimeError("limit reached")
+        self.assertEqual(radar.classify(self.c, 10, boom)[1], ["limit reached"])
+        self.assertEqual(self.state("1")["state"], "pending")
+
+    def test_hn_query_is_encoded_and_links_found(self):
+        seen = []
+        def fake(url, timeout=0):
+            seen.append(url)
+            return {"hits": [{"url": "https://x.com/a/status/12345"}, {"comment_text": "https:&#x2F;&#x2F;x.com&#x2F;b&#x2F;status&#x2F;67890"}]}
+        with mock.patch.object(radar, "get_json", fake):
+            self.assertEqual(radar.hn_ids(3), (["67890", "12345"], 0))
+        self.assertTrue(all(">" not in u for u in seen))
+
+    def test_api_key_is_not_passed_to_claude(self):
+        out = mock.Mock(stdout=json.dumps({"structured_output": {"items": []}}), stderr="")
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "secret"}), mock.patch.object(radar, "find_claude", lambda: "x"), \
+                mock.patch.object(radar.subprocess, "run", return_value=out) as run:
+            radar.ask_claude([{"id": "1", "text": "t"}])
+        self.assertNotIn("ANTHROPIC_API_KEY", run.call_args.kwargs["env"])
+
+    def test_server_blocks_other_sites(self):
+        s = radar.ThreadingHTTPServer(("127.0.0.1", 0), radar.Handler)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        base = f"http://127.0.0.1:{s.server_port}"
+        self.assertEqual(json.load(urllib.request.urlopen(base + "/api/prompts"))["prompts"], [])
+        for h in ({"Origin": "https://evil.example"}, {"Host": "evil.example"}):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(urllib.request.Request(base + "/api/prompts", headers=h))
+            self.assertEqual(e.exception.code, 403)
+            e.exception.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

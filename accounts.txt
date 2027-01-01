@@ -1,0 +1,54 @@
+# One X handle per line. Edit freely. Starter list: chosen by topic, not yet by results.
+# Claude Code, Codex, Cursor and other coding tools
+bcherny
+trq212
+_catwu
+alexalbert__
+adocomplete
+AnthropicAI
+claudeai
+ClaudeDevs
+OpenAIDevs
+thsottiaux
+embirico
+romainhuet
+dkundel
+cursor_ai
+ericzakariasson
+leerob
+cline
+AmpCode
+googleaidevs
+OfficialLoganK
+# Builders who share how they work with agents
+simonw
+karpathy
+steipete
+mattpocockuk
+GeoffreyHuntley
+dexhorthy
+mitsuhiko
+badlogicgames
+obra
+theo
+swyx
+nummanali
+iannuttall
+RayFernando1337
+kieranklaassen
+danshipper
+cognition
+doodlestein
+EricBuess
+mckaywrigley
+# Prompt and workflow sharers
+goodside
+PromptLLM
+omarsar0
+alex_prompter
+godofprompt
+Saboo_Shubham_
+petergyang
+AlexFinn
+lijigang
+dotey

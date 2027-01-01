@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prompt Radar</title><style>
+:root{color-scheme:light dark;--bg:#f6f7f5;--card:#fff;--ink:#1c2321;--dim:#5d6965;--line:#d9dfdc;--hi:#0b6b57}
+@media(prefers-color-scheme:dark){:root{--bg:#141917;--card:#1d2421;--ink:#e8eeeb;--dim:#9caaa5;--line:#34403b;--hi:#62cdb3}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:32px 16px}h1{font-size:28px;margin:0}h2{font-size:18px;margin:0;overflow-wrap:anywhere}
+.dim{color:var(--dim);font-size:14px}.bar{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+input,select,button{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+input{flex:1;min-width:200px}button{cursor:pointer}button:hover{border-color:var(--hi)}:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+article{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin:12px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,Menlo,monospace;max-height:320px;overflow:auto;border-top:1px solid var(--line);padding-top:12px}
+a{color:var(--hi)}label{display:flex;align-items:center;gap:6px}label input{min-width:0;flex:none}</style></head><body><main>
+<h1>Prompt Radar</h1><div class="dim" id="last"></div>
+<form class="bar" id="add"><input id="url" aria-label="X post link" placeholder="Paste an X post link to add it" required><button>Add post</button></form>
+<div class="dim" id="msg" role="status"></div>
+<div class="bar"><input id="q" type="search" aria-label="Search prompts" placeholder="Search prompts or authors">
+<select id="cat" aria-label="Category"><option value="">All categories</option></select>
+<select id="sort" aria-label="Sort"><option value="created">Newest</option><option value="likes">Most liked</option></select>
+<label><input type="checkbox" id="star"> Starred</label></div>
+<div class="dim" id="count"></div><div id="list"></div></main><script>
+const $=i=>document.getElementById(i);let all=[];
+const el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json());
+function draw(){const q=$('q').value.toLowerCase(),k=$('cat').value,s=$('sort').value;
+ const v=all.filter(p=>(!k||p.category===k)&&(!$('star').checked||p.starred)&&(p.title+p.text+p.author).toLowerCase().includes(q)).sort((a,b)=>b[s]-a[s]);
+ $('count').textContent=`${v.length} of ${all.length} prompts`;$('list').replaceChildren(...v.map(p=>{
+  const a=el('article');a.append(el('h2',p.title));const m=el('div',null,'dim'),l=el('a','@'+p.author);l.href=p.url;l.target='_blank';l.rel='noopener noreferrer';
+  m.append(l,` · ${p.created?new Date(p.created*1000).toLocaleDateString():'no date'} · ${p.category} · ${p.likes.toLocaleString()} likes`);
+  const b=el('div',null,'bar'),c=el('button','Copy prompt'),f=el('button',p.starred?'Unstar':'Star');
+  c.onclick=async()=>{try{await navigator.clipboard.writeText(p.prompt);c.textContent='Copied'}catch{c.textContent='Copy failed'}setTimeout(()=>c.textContent='Copy prompt',1500)};
+  f.onclick=async()=>{const n=p.starred?0:1;if((await post('/api/star',{id:p.id,starred:n})).ok){p.starred=n;draw()}};
+  b.append(c,f);a.append(m,el('pre',p.prompt),b);return a}));
+ if(!v.length)$('list').append(el('p',all.length?'No prompts match these filters.':'No prompts yet. Run the collector or paste a link above.'))}
+async function load(){const d=await(await fetch('/api/prompts')).json();all=d.prompts;
+ $('last').textContent=d.last?`Last run ${new Date(d.last.at*1000).toLocaleString()}: ${d.last.summary}`:'The collector has not run yet.';
+ const c=$('cat').value;$('cat').replaceChildren(new Option('All categories',''),...[...new Set(all.map(p=>p.category))].sort().map(x=>new Option(x,x)));$('cat').value=c;draw()}
+for(const i of['q','cat','sort','star'])$(i).addEventListener('input',draw);
+$('add').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;$('msg').textContent='Reading the post…';
+ try{const r=await post('/api/add',{url:$('url').value});$('msg').textContent=r.message;if(r.ok)$('url').value='';await load()}catch{$('msg').textContent='The dashboard server did not respond.'}b.disabled=false};
+load().catch(()=>$('last').textContent='Could not load prompts.');</script></body></html>
