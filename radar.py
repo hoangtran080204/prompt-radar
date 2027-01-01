@@ -5,6 +5,7 @@ import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import detect
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("PROMPT_RADAR_DB", Path.home() / ".prompt-radar" / "radar.db"))
@@ -14,6 +15,7 @@ LINK = re.compile(r"(?:x|twitter|fxtwitter|fixupx)\.com/\w{1,15}/status/(\d{1,20
 HINT = re.compile(
     r"prompt|claude\.md|agents\.md|skill\.md|\bskills?\b|system message|slash command|"
     r"you are an? |act as |claude code|codex|cursor|copy.?paste|paste this|\bagents?\b", re.I)
+RETRY_WAIT = 1.5
 CATEGORIES = ["coding", "agents", "research", "writing", "work", "image-video", "other"]
 SCHEMA = {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {
     "type": "object", "required": ["id", "is_prompt", "title", "category", "prompt"],
@@ -92,12 +94,19 @@ def timelines(c, seconds):
     end = time.time() + seconds
 
     def one(h):
-        if time.time() > end:
-            return h, None, False
-        try:
-            return h, get_json(f"{FX}/profile/{h}/statuses").get("results") or None, True
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-            return h, None, True
+        tried = False
+        for _ in range(4):  # most failures are temporary
+            if time.time() > end:
+                break
+            tried = True
+            try:
+                got = get_json(f"{FX}/profile/{h}/statuses").get("results")
+                if got:
+                    return h, got, True
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+                pass
+            time.sleep(RETRY_WAIT)
+        return h, None, tried
     posts, ok = [], 0
     with ThreadPoolExecutor(4) as pool:
         for h, got, tried in pool.map(one, handles):
@@ -119,7 +128,7 @@ def save(c, post, source):
     pid = str(post.get("id") or "")
     if not pid.isdigit() or not text:
         return False
-    state = "pending" if source == "added" or HINT.search(text) else "filtered"
+    state = "pending" if source == "added" or HINT.search(text) or detect.find(text) else "filtered"
     cur = c.execute("INSERT OR IGNORE INTO posts(id,author,url,text,created,likes,source,added,state) VALUES(?,?,?,?,?,?,?,?,?)",
                     (pid, author, f"https://x.com/{author}/status/{pid}", text, post.get("created_timestamp") or 0,
                      post.get("likes") or 0, source, int(time.time()), state))
@@ -186,6 +195,21 @@ def apply(c, post, item):
     return state
 
 
+def classify_rules(c):
+    """Sort every waiting post by its structure. Skipped posts are rechecked each run, so better rules reach old posts."""
+    counts = {"kept": 0, "duplicate": 0, "rejected": 0}
+    for post in [dict(r) for r in c.execute("SELECT * FROM posts WHERE state IN ('pending','filtered') ORDER BY CAST(id AS INTEGER)")]:
+        prompt = detect.find(post["text"])
+        if prompt:
+            counts[apply(c, post, {"is_prompt": True, "prompt": prompt, "title": detect.title(prompt),
+                                   "category": detect.category(prompt)})] += 1
+        elif post["state"] == "pending":
+            c.execute("UPDATE posts SET state='filtered' WHERE id=?", (post["id"],))
+            counts["rejected"] += 1
+    c.commit()
+    return counts, []
+
+
 def classify(c, limit, ask=ask_claude):
     """Posts stay pending when Claude fails or skips them, so the next run tries again."""
     rows = [dict(r) for r in c.execute(
@@ -211,7 +235,7 @@ def classify(c, limit, ask=ask_claude):
     return counts, errors
 
 
-def collect(days=3, seconds=40, limit=100):
+def collect(days=3, seconds=55, limit=100, claude=False):
     c = db()
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(hn_ids, days)
@@ -230,7 +254,7 @@ def collect(days=3, seconds=40, limit=100):
             else:
                 failed += 1
     c.commit()
-    counts, errors = classify(c, limit)
+    counts, errors = classify(c, limit) if claude else classify_rules(c)
     waiting = c.execute("SELECT count(*) FROM posts WHERE state='pending'").fetchone()[0]
     s = (f"{new} new posts, {counts['kept']} prompts kept, {counts['duplicate']} duplicates, {counts['rejected']} rejected, "
          f"{waiting} waiting. Accounts reached: {ok}/{total}. Hacker News posts not fetched: {failed}/{len(want)}.")
@@ -262,16 +286,11 @@ def add(link):
             return False, "That post has no text to read."
     c.commit()
     post = dict(c.execute("SELECT * FROM posts WHERE id=?", (m[1],)).fetchone())
-    try:
-        items = [i for i in ask_claude([post]) if i["id"] == m[1]]
-    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-        return False, f"Saved, but Claude could not sort it yet: {e}"
-    if not items:
-        return False, "Saved, but Claude gave no answer. The next run will retry it."
-    state = apply(c, post, items[0])
+    prompt = detect.find(post["text"]) or post["text"]  # you chose this post, so keep it either way
+    state = apply(c, post, {"is_prompt": True, "prompt": prompt, "title": detect.title(prompt),
+                            "category": detect.category(prompt)})
     c.commit()
-    return state == "kept", {"kept": "Added to your library.", "duplicate": "You already have this prompt.",
-                             "rejected": "No reusable prompt found in that post's text."}[state]
+    return state == "kept", {"kept": "Added to your library.", "duplicate": "You already have this prompt."}[state]
 
 
 # ---- dashboard ----
@@ -337,14 +356,15 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("collect", help="find and sort new posts")
     r.add_argument("--days", type=int, default=3, help="how far back to search Hacker News")
-    r.add_argument("--limit", type=int, default=100, help="most posts to send to Claude")
+    r.add_argument("--limit", type=int, default=100, help="most posts to send to Claude, with --claude")
+    r.add_argument("--claude", action="store_true", help="let Claude decide instead of the built-in rules")
     a = sub.add_parser("add", help="add one X post by link")
     a.add_argument("url")
     s = sub.add_parser("serve", help="open the dashboard")
     s.add_argument("--port", type=int, default=8765)
     o = p.parse_args()
     if o.cmd == "collect":
-        return collect(o.days, limit=o.limit)
+        return collect(o.days, limit=o.limit, claude=o.claude)
     if o.cmd == "add":
         ok, msg = add(o.url)
         print(msg)

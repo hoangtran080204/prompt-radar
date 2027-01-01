@@ -2,7 +2,7 @@ import json, os, sys, tempfile, threading, unittest, urllib.error, urllib.reques
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import radar
+import detect, radar
 
 
 def post(pid, text):
@@ -49,6 +49,38 @@ class Radar(unittest.TestCase):
         def boom(_): raise RuntimeError("limit reached")
         self.assertEqual(radar.classify(self.c, 10, boom)[1], ["limit reached"])
         self.assertEqual(self.state("1")["state"], "pending")
+
+    def test_rules_find_prompts_by_structure(self):
+        cases = {
+            'I run this prompt on every project:\n\n"Read this entire project and find everything that is broken."':
+                "Read this entire project and find everything that is broken.",
+            'Save this.\n\nPaste this into Claude:\n\nInterview me one question at a time about {{my task}}, then write a plan.':
+                "Interview me one question at a time about {{my task}}, then write a plan.",
+            "Prompt engineering is dead; nobody needs a prompt anymore.": None,
+            'The CEO said: "We are thrilled about where the whole industry is heading next year."': None}
+        for text, want in cases.items():
+            self.assertEqual(detect.find(text), want)
+
+    def test_rules_sort_without_claude_and_recheck_skipped_posts(self):
+        radar.save(self.c, post("1", "New prompt caching docs are out"), "account")
+        radar.save(self.c, post("2", 'Try this prompt: "Review my code and list every bug you can find."'), "account")
+        self.c.execute("UPDATE posts SET state='filtered' WHERE id='2'")
+        with mock.patch.object(radar, "ask_claude", side_effect=AssertionError):
+            counts, errors = radar.classify_rules(self.c)
+        self.assertEqual((counts["kept"], counts["rejected"], errors), (1, 1, []))
+        self.assertEqual((self.state("1")["state"], self.state("2")["category"]), ("filtered", "coding"))
+
+    def test_added_link_is_kept_without_claude(self):
+        with mock.patch.object(radar, "fetch_post", lambda _: (post("9", "No clear prompt here"), None)):
+            self.assertTrue(radar.add("https://x.com/a/status/9")[0])
+        self.assertEqual(self.state("9")["state"], "kept")
+
+    def test_failed_accounts_are_retried(self):
+        answers = [urllib.error.URLError("down"), {"results": []}, {"results": [post("1", "hi")]}]
+        with mock.patch.object(radar, "read_accounts", lambda: ["a"]), mock.patch.object(radar, "RETRY_WAIT", 0), \
+                mock.patch.object(radar, "get_json", side_effect=answers):
+            posts, ok, total = radar.timelines(self.c, 5)
+        self.assertEqual((len(posts), ok, total), (1, 1, 1))
 
     def test_hn_query_is_encoded_and_links_found(self):
         seen = []

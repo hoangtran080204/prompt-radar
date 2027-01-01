@@ -17,13 +17,13 @@ def main(args):
         if not 0 <= hour <= 23:
             return "Hour must be 0 to 23."
         HOME.mkdir(exist_ok=True)
-        for name in ("radar.py", "accounts.txt"):
+        for name in ("radar.py", "detect.py", "accounts.txt"):
             shutil.copy2(ROOT / name, HOME / name)
         PLIST.parent.mkdir(parents=True, exist_ok=True)
         log = str(HOME / "collect.log")
         PLIST.write_bytes(plistlib.dumps({
             "Label": LABEL,
-            "ProgramArguments": [sys.executable, str(HOME / "radar.py"), "collect", "--limit", "150"],
+            "ProgramArguments": [sys.executable, str(HOME / "radar.py"), "collect"],
             "StartCalendarInterval": {"Hour": hour, "Minute": 0},
             "StandardOutPath": log, "StandardErrorPath": log}))
         subprocess.run(["launchctl", "bootout", f"{DOMAIN}/{LABEL}"], capture_output=True)
