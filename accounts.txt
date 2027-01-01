@@ -1,54 +1,72 @@
-# One X handle per line. Edit freely. Starter list: chosen by topic, not yet by results.
-# Claude Code, Codex, Cursor and other coding tools
+# One X handle per line. Edit freely.
+# Chosen from who AI coding insiders follow on X, then by how often recent posts share tips (January 2027).
+# Anthropic / Claude Code
 bcherny
+ClaudeDevs
+lydiahallie
+delba_oliveira
+addyosmani
+adocomplete
+alexalbert__
+felixrieseberg
+dmwlff
+amorriscode
+RobertJBye
+# OpenAI / Codex
+thsottiaux
+OpenAIDevs
 trq212
 _catwu
-alexalbert__
-adocomplete
-AnthropicAI
-claudeai
-ClaudeDevs
-OpenAIDevs
-thsottiaux
 embirico
+ajambrosino
 romainhuet
 dkundel
-cursor_ai
-ericzakariasson
-leerob
-cline
-AmpCode
-googleaidevs
+Dimillian
+jxnlco
+mxstbr
+pvncher
+# Google / Gemini / Antigravity
 OfficialLoganK
-# Builders who share how they work with agents
-simonw
-karpathy
-steipete
-mattpocockuk
-GeoffreyHuntley
-dexhorthy
-mitsuhiko
-badlogicgames
-obra
+GoogleAIStudio
+googleaidevs
+antigravity
+_philschmid
+eliza_huang
+ammaar
+_mohansolo
+# Grok Build / Cursor
+poteto
+leerob
+ericzakariasson
+build
+# People building their own AI tools
 theo
-swyx
-nummanali
-iannuttall
-RayFernando1337
-kieranklaassen
+thdxr
+adamdotdev
+opencode
+steipete
+badlogicgames
+pidotdev
+thorstenball
+mitsuhiko
+dexhorthy
 danshipper
-cognition
-doodlestein
-EricBuess
-mckaywrigley
-# Prompt and workflow sharers
-goodside
-PromptLLM
-omarsar0
-alex_prompter
-godofprompt
-Saboo_Shubham_
+garrytan
+kentcdodds
+# Teachers and power users
+mattpocockuk
+karpathy
+simonw
+swyx
+davis7
 petergyang
 AlexFinn
-lijigang
+Saboo_Shubham_
+iannuttall
+doodlestein
+GeoffreyHuntley
 dotey
+emollick
+# Prompt sharers: less known, but they post the most copyable prompts
+godofprompt
+alex_prompter
