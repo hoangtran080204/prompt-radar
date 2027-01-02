@@ -89,6 +89,41 @@ class Radar(unittest.TestCase):
             radar.classify(self.c, 10, radar.ask_clef)
         self.assertEqual(sorted(self.state(i)["state"] for i in "12"), ["pending", "rejected"])
 
+    def reply(self, pid, to, text, who="someone", at=101):
+        return {**post(pid, text), "author": {"screen_name": who}, "replying_to": {"status": to}, "created_timestamp": at}
+
+    def test_prompt_in_the_authors_next_reply_is_found(self):
+        radar.save(self.c, post("1", "Great result. Prompt below"), "account")
+        radar.save(self.c, post("2", "Lovely weather"), "account")
+        self.c.execute("UPDATE posts SET state='rejected'")
+        chain = [post("1", "Great result. Prompt below"), self.reply("11", "1", "Prompt: fix every bug"), self.reply("12", "11", "Prompt: now test it"),
+                 self.reply("13", "12", "Subscribe to my newsletter"), self.reply("14", "13", "Prompt: too far down")]
+        seen = []
+        def judge(posts):
+            seen.append(posts[0]["id"])
+            return [verdict(posts[0]["id"], posts[0]["text"], posts[0]["text"].startswith("Prompt"))]
+        with mock.patch.object(radar, "get_json", lambda url: {"thread": chain} if url.endswith("/1") else self.fail(url)):
+            self.assertEqual(radar.follow_ups(self.c, judge), (2, 0, []))
+            self.assertEqual(radar.follow_ups(self.c, judge), (0, 0, []))  # each post is checked once
+        self.assertEqual(seen, ["11", "12", "13"])
+        self.assertEqual((self.state("11")["state"], self.state("11")["parent"], self.state("14")), ("kept", "1", None))
+
+    def test_other_people_and_late_replies_are_ignored(self):
+        p = {"id": "1", "author": "someone", "created": 100}
+        for bad in (self.reply("11", "1", "x", who="stranger"), self.reply("11", "1", "x", at=99999), self.reply("11", "7", "x")):
+            with mock.patch.object(radar, "get_json", lambda url: {"thread": [bad]}):
+                self.assertEqual(radar.own_follow_ups(p), [])
+
+    def test_follow_up_is_retried_after_failures(self):
+        radar.save(self.c, post("1", "Prompt below"), "account")
+        self.c.execute("UPDATE posts SET state='rejected'")
+        with mock.patch.object(radar, "RETRY_WAIT", 0), mock.patch.object(radar, "get_json", side_effect=urllib.error.URLError("down")):
+            self.assertEqual(radar.follow_ups(self.c, None), (0, 1, []))
+        def boom(_): raise RuntimeError("limit reached")
+        with mock.patch.object(radar, "get_json", lambda url: {"thread": [self.reply("11", "1", "Prompt: x")]}):
+            self.assertEqual(radar.follow_ups(self.c, boom), (0, 1, ["limit reached"]))
+            self.assertEqual(radar.follow_ups(self.c, lambda b: [verdict("11", "Prompt: x")])[0], 1)
+
     def test_recheck_keeps_starred_and_added(self):
         for i, source in (("1", "account"), ("2", "account"), ("3", "added")):
             radar.save(self.c, post(i, "x"), source)

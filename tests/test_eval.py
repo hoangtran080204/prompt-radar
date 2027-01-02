@@ -32,9 +32,10 @@ class Review(unittest.TestCase):
         with urllib.request.urlopen(r) as f:
             return json.load(f)
 
-    def test_queue_has_disputes_and_checks_without_saying_which(self):
-        with mock.patch.object(review, "CHECKS", 1):
-            q = self.call("/api/queue")
+    def test_queue_has_disputes_all_yes_and_some_no(self):
+        q = self.call("/api/queue")
+        with mock.patch.object(review, "CHECKS", 0):
+            self.assertEqual(sorted(p["id"] for p in self.call("/api/queue")), ["1", "2", "3"])
         self.assertEqual(sorted(p["id"] for p in q), ["1", "2", "3", "4"])  # 5 is not labelled by both yet
         self.assertEqual(set(q[0]), {"id", "author", "text", "answer"})
 

@@ -27,6 +27,8 @@ macOS blocks background jobs from reading Desktop, so this copies `radar.py`, `d
 1. **Find posts:** recent posts from `accounts.txt`, X links shared on Hacker News, and links you paste in.
 2. **Decide:** [Clef-flash](https://huggingface.co/Cloudflare/clef-flash), a small decision model on Cloudflare Workers AI, answers
    "does this post contain a prompt I could paste?" with a probability. Posts at 0.45 or more are kept. It also picks the category.
+   If a post mentions a prompt but has none, the author's own reply right after it is checked too ("prompt below 👇"), and the next ones
+   for as long as each is a prompt. Other people's replies are ignored.
 3. **Cut:** `detect.py` finds the prompt inside the post by its quotes and layout. If it finds nothing, Clef-flash picks the first and last line.
 4. **Store:** duplicates are hidden, and the rest appear in the dashboard. Links you paste in are always kept.
 
@@ -64,7 +66,7 @@ Averaging Clef-flash with the newer Clef-2 looked perfect on the first set, then
 ### Fixing the answer key
 
 Those labels came from a vague definition, so they are being redone. Claude Opus and Sonnet each label every post separately with the
-definition in `eval/label.py`, and a person settles the ones they disagree on. Tweets and labels stay in `~/.prompt-radar/eval`.
+definition in `eval/label.py`. A person then settles the ones they disagree on and checks every post both called a prompt. Tweets and labels stay in `~/.prompt-radar/eval`.
 
 ```bash
 python3 eval/label.py status
@@ -80,7 +82,7 @@ several thousand posts, and returns an error instead of a bill when it runs out.
 
 - FxTwitter is unofficial and sometimes fails for many accounts at once. Each run starts with the accounts it has not seen for longest.
 - X's terms prohibit collecting posts outside its official API. Keep this personal, and switch to the official API before making it public.
-- Prompts inside images, or in later replies of a thread, are missed.
+- Prompts inside images are missed.
 - Collected prompts are untrusted text from strangers. Read one before giving it to an agent that can run commands.
 
 ## Tests

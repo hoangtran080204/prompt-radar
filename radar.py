@@ -35,11 +35,13 @@ def db():
     c.executescript("""
     CREATE TABLE IF NOT EXISTS posts(id TEXT PRIMARY KEY, author TEXT, url TEXT, text TEXT, created INTEGER,
       likes INTEGER, source TEXT, added INTEGER, state TEXT, title TEXT, category TEXT, prompt TEXT,
-      key TEXT, starred INTEGER DEFAULT 0, score REAL);
+      key TEXT, starred INTEGER DEFAULT 0, score REAL, parent TEXT, followed INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS accounts(handle TEXT PRIMARY KEY, last_ok INTEGER DEFAULT 0, last_try INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS runs(at INTEGER, summary TEXT);""")
-    if "score" not in [r[1] for r in c.execute("PRAGMA table_info(posts)")]:
-        c.execute("ALTER TABLE posts ADD COLUMN score REAL")
+    have = [r[1] for r in c.execute("PRAGMA table_info(posts)")]
+    for name, kind in (("score", "REAL"), ("parent", "TEXT"), ("followed", "INTEGER DEFAULT 0")):  # databases from older versions
+        if name not in have:
+            c.execute(f"ALTER TABLE posts ADD COLUMN {name} {kind}")
     return c
 
 
@@ -61,6 +63,23 @@ def fetch_post(pid):
             err = str(e)
             time.sleep(1)
     return None, err
+
+
+def own_follow_ups(post):
+    """The author's own replies made right after a post, in order. Other people's replies are left out. None if it cannot be fetched."""
+    try:
+        chain = get_json(f"{FX}/thread/{post['id']}")["thread"]
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, OSError):
+        return None
+    found, last = [], post["id"]
+    for p in chain or []:
+        to = p.get("replying_to")
+        same = ((p.get("author") or {}).get("screen_name") or "").lower() == post["author"].lower()
+        soon = not post["created"] or (p.get("created_timestamp") or 0) - post["created"] <= 3600
+        if isinstance(to, dict) and str(to.get("status")) == last and same and soon:
+            found.append(p)
+            last = str(p["id"])
+    return found
 
 
 def hn_ids(days):
@@ -310,10 +329,54 @@ def classify(c, limit, ask):
     return counts, errors
 
 
+def follow_ups(c, ask, seconds=40):
+    """Many posts say "prompt below" and give it in the author's next reply. Check posts that mention a prompt but have none.
+    Keep going down the author's replies only while each one is a prompt. Returns (prompts kept, posts not checked yet, errors)."""
+    rows = [dict(r) for r in c.execute(
+        "SELECT * FROM posts WHERE state='rejected' AND followed=0 AND parent IS NULL AND (text LIKE '%prompt%' OR text LIKE '%提示词%') "
+        "ORDER BY CAST(id AS INTEGER) DESC")]
+    end, kept, left, errors = time.time() + seconds, 0, 0, []
+
+    def fetch(post):
+        for _ in range(3):
+            if time.time() > end:
+                break
+            got = own_follow_ups(post)
+            if got is not None:
+                return post, got
+            time.sleep(RETRY_WAIT)
+        return post, None
+    with ThreadPoolExecutor(4) as pool:
+        for post, chain in pool.map(fetch, rows):
+            if chain is None or errors:
+                left += 1
+                continue
+            try:
+                for reply in chain:
+                    save(c, reply, "followup")
+                    row = c.execute("SELECT * FROM posts WHERE id=?", (str(reply["id"]),)).fetchone()
+                    if not row:  # a reply with no text
+                        break
+                    c.execute("UPDATE posts SET parent=? WHERE id=?", (post["id"], row["id"]))
+                    state = row["state"]
+                    if state == "pending":
+                        items = [i for i in ask([dict(row)]) if i["id"] == row["id"]]
+                        state = apply(c, dict(row), items[0]) if items else "pending"
+                        kept += state == "kept"
+                    if state not in ("kept", "duplicate"):
+                        break
+                c.execute("UPDATE posts SET followed=1 WHERE id=?", (post["id"],))
+            except (RuntimeError, OSError, subprocess.SubprocessError, KeyError) as e:
+                errors.append(str(e)[:200])
+                left += 1
+            c.commit()
+    return kept, left, errors
+
+
 def recheck():
     """Queue every post again except the ones you starred or added, for use after the detector changes."""
     c = db()
-    n = c.execute("UPDATE posts SET state='pending' WHERE starred=0 AND source<>'added'").rowcount
+    n = c.execute("UPDATE posts SET state='pending', followed=0 WHERE starred=0 AND source<>'added'").rowcount
     c.commit()
     print(f"{n} posts queued. They are sorted in the next collect run.")
     return 0
@@ -338,10 +401,14 @@ def collect(days=3, seconds=55, limit=2000, claude=False):
             else:
                 failed += 1
     c.commit()
-    counts, errors = classify(c, limit, ask_claude if claude else default_judge())
+    judge = ask_claude if claude else default_judge()
+    counts, errors = classify(c, limit, judge)
+    from_replies, unchecked, more = (0, 0, []) if errors else follow_ups(c, judge)
+    errors += more
     waiting = c.execute("SELECT count(*) FROM posts WHERE state='pending'").fetchone()[0]
     s = (f"{new} new posts, {counts['kept']} prompts kept, {counts['duplicate']} duplicates, {counts['rejected']} rejected, "
          f"{waiting} waiting. Accounts reached: {ok}/{total}. Hacker News posts not fetched: {failed}/{len(want)}.")
+    s += f" Prompts from follow-up replies: {from_replies}, posts still to check for one: {unchecked}."
     if hn_errors:
         s += f" Hacker News searches failed: {hn_errors}/2."
     if errors:
@@ -411,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (ROOT / "dashboard.html").read_bytes(), "text/html")
         if self.path == "/api/prompts":
             c = db()
-            rows = [dict(r) for r in c.execute("SELECT id,author,url,text,created,likes,source,added,title,category,prompt,starred "
+            rows = [dict(r) for r in c.execute("SELECT id,author,url,text,created,likes,source,added,title,category,prompt,starred,parent "
                                                "FROM posts WHERE state='kept' ORDER BY created DESC")]
             last = c.execute("SELECT * FROM runs ORDER BY at DESC LIMIT 1").fetchone()
             return self.reply(200, {"prompts": rows, "last": dict(last) if last else None})

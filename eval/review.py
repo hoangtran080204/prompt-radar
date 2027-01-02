@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Yes/No page for the posts the two models could not settle: python3 eval/review.py, then open http://127.0.0.1:8766
 
-Shows every post where Opus and Sonnet disagree or are unsure, mixed with 30 they agreed on, as a check on them.
+Shows every post where Opus and Sonnet disagree or are unsure, every post they both called a prompt, and a few they both rejected.
 The page never says which is which. Answers are saved to ~/.prompt-radar/eval/gold_you.json after every click.
 """
 import hashlib, json, sys
@@ -12,7 +12,7 @@ import label
 
 PORT = 8766
 PAGE = Path(__file__).resolve().parent / "review.html"
-CHECKS = 15  # agreed posts of each kind that are mixed in
+CHECKS = 15  # posts both models rejected that are mixed in
 
 
 def order(i):
@@ -23,8 +23,8 @@ def queue(posts, a, b):
     """IDs to review, in a fixed shuffled order."""
     both = [i for i in posts if i in a and i in b]
     disputed = [i for i in both if a[i]["verdict"] != b[i]["verdict"] or a[i]["verdict"] == "unsure"]
-    agreed = {v: sorted((i for i in both if a[i]["verdict"] == b[i]["verdict"] == v), key=order)[:CHECKS] for v in ("yes", "no")}
-    return sorted(disputed + agreed["yes"] + agreed["no"], key=lambda i: order("q" + i))
+    yes, no = (sorted((i for i in both if a[i]["verdict"] == b[i]["verdict"] == v), key=order) for v in ("yes", "no"))
+    return sorted(disputed + yes + no[:CHECKS], key=lambda i: order("q" + i))
 
 
 class Handler(BaseHTTPRequestHandler):

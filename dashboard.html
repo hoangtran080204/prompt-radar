@@ -26,6 +26,7 @@ function draw(){const q=$('q').value.toLowerCase(),k=$('cat').value,s=$('sort').
  $('count').textContent=`${v.length} of ${all.length} prompts`;$('list').replaceChildren(...v.map(p=>{
   const a=el('article');a.append(el('h2',p.title));const m=el('div',null,'dim'),l=el('a','@'+p.author);l.href=p.url;l.target='_blank';l.rel='noopener noreferrer';
   m.append(l,` · ${p.created?new Date(p.created*1000).toLocaleDateString():'no date'} · ${p.category} · ${p.likes.toLocaleString()} likes`);
+  if(p.parent){const o=el('a','original post');o.href=`https://x.com/${encodeURIComponent(p.author)}/status/${p.parent}`;o.target='_blank';o.rel='noopener noreferrer';m.append(' · follow-up to the ',o)}
   const b=el('div',null,'bar'),c=el('button','Copy prompt'),f=el('button',p.starred?'Unstar':'Star');
   c.onclick=async()=>{try{await navigator.clipboard.writeText(p.prompt);c.textContent='Copied'}catch{c.textContent='Copy failed'}setTimeout(()=>c.textContent='Copy prompt',1500)};
   f.onclick=async()=>{const n=p.starred?0:1;if((await post('/api/star',{id:p.id,starred:n})).ok){p.starred=n;draw()}};
