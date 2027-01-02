@@ -119,6 +119,12 @@ def other_script(text):
     return sum(ord(ch) > 0x24F for ch in letters) >= 0.3 * max(1, len(letters))
 
 
+def not_english(post):
+    """X labels each post with a language. No label, or one like "und" or "qme", means there was too little text to tell."""
+    lang = (post.get("lang") or "").lower()
+    return other_script(post.get("text") or "") or not (lang[:2] == "en" or lang in ("", "und", "zxx", "art") or lang[0] == "q")
+
+
 def hide_skipped(c):
     """Take stored posts by blocked accounts or in other scripts out of the library, except ones you starred or added. Returns how many."""
     off = sorted(blocked())
@@ -174,7 +180,7 @@ def save(c, post, source):
     text = (post.get("text") or "").strip()
     author = (post.get("author") or {}).get("screen_name") or "unknown"
     pid = str(post.get("id") or "")
-    if not pid.isdigit() or not text or (source != "added" and (author.lower() in blocked() or other_script(text))):
+    if not pid.isdigit() or not text or (source != "added" and (author.lower() in blocked() or not_english(post))):
         return False
     cur = c.execute("INSERT OR IGNORE INTO posts(id,author,url,text,created,likes,source,added,state) VALUES(?,?,?,?,?,?,?,?,?)",
                     (pid, author, f"https://x.com/{author}/status/{pid}", text, post.get("created_timestamp") or 0,

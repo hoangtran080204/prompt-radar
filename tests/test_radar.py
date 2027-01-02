@@ -147,6 +147,11 @@ class Radar(unittest.TestCase):
         self.assertFalse(radar.save(self.c, post("1", "提示词：写一个计划"), "account"))
         self.assertTrue(radar.save(self.c, post("1", "提示词：写一个计划"), "added"))
 
+    def test_only_english_posts_are_saved(self):
+        for i, (lang, want) in enumerate((("es", False), ("fr", False), ("en", True), (None, True), ("und", True), ("qme", True)), 1):
+            self.assertEqual(radar.save(self.c, {**post(str(i), "Prompt: plan"), "lang": lang}, "account"), want, lang)
+        self.assertTrue(radar.save(self.c, {**post("9", "Prompt: plan"), "lang": "es"}, "added"))
+
     def test_full_prompt_after_a_short_one_is_found(self):
         radar.save(self.c, post("1", 'I used "make it faster" on my blog'), "account")
         radar.classify(self.c, 1, lambda b: [verdict("1", "make it faster")])
