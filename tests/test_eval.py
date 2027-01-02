@@ -45,6 +45,14 @@ class Review(unittest.TestCase):
             with urllib.request.urlopen(r, timeout=3) as f:
                 self.assertEqual(json.load(f), {"ok": True})
 
+    def test_second_look_is_separate_from_the_first_answers(self):
+        label.save("second_look.json", ["4", "2"])
+        label.save("gold_you.json", {"4": "yes"})
+        with mock.patch.object(review, "SHORT", True):
+            self.assertEqual([(p["id"], p["answer"]) for p in self.call("/api/queue")], [("4", None), ("2", None)])
+            self.call("/api/answer", {"id": "4", "answer": "no"})
+        self.assertEqual((label.load("gold_you.json"), label.load("gold_second.json")), ({"4": "yes"}, {"4": "no"}))
+
     def test_answered_posts_come_first_and_blocked_accounts_are_left_out(self):
         last = self.call("/api/queue")[-1]["id"]
         self.call("/api/answer", {"id": last, "answer": "yes"})

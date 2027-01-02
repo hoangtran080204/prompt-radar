@@ -3,6 +3,8 @@
 
 Shows every post where Opus and Sonnet disagree or are unsure, every post they both called a prompt, and a few they both rejected.
 The page never says which is which. Answers are saved to ~/.prompt-radar/eval/gold_you.json after every click.
+
+"review.py short" shows only the posts listed in second_look.json and saves to gold_second.json, leaving the first answers alone.
 """
 import hashlib, json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +14,7 @@ import label, radar
 
 PORT = 8766
 PAGE = Path(__file__).resolve().parent / "review.html"
+SHORT = sys.argv[1:] == ["short"]
 CHECKS = 15  # posts both models rejected that are mixed in
 LOCK = threading.Lock()  # so two quick clicks cannot overwrite each other's answer
 
@@ -27,6 +30,10 @@ def queue(posts, a, b):
     disputed = [i for i in both if a[i]["verdict"] != b[i]["verdict"] or a[i]["verdict"] == "unsure"]
     yes, no = (sorted((i for i in both if a[i]["verdict"] == b[i]["verdict"] == v), key=order) for v in ("yes", "no"))
     return sorted(disputed + yes + no[:CHECKS], key=lambda i: order("q" + i))
+
+
+def answers():
+    return "gold_second.json" if SHORT else "gold_you.json"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,8 +64,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, PAGE.read_bytes(), "text/html")
         if self.path == "/api/queue":
             with LOCK:
-                posts, mine = label.load("posts.json"), label.load("gold_you.json")
-            ids = queue(posts, label.load("gold_opus.json"), label.load("gold_sonnet.json"))
+                posts, mine = label.load("posts.json"), label.load(answers())
+            ids = [i for i in label.load("second_look.json") if i in posts] if SHORT else queue(
+                posts, label.load("gold_opus.json"), label.load("gold_sonnet.json"))
             off = radar.blocked()
             # Answered posts come first, behind the Back button, so everything ahead is new.
             ids = [i for i in mine if i in posts and posts[i]["author"].lower() not in off] + [i for i in ids if i not in mine]
@@ -78,11 +86,11 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             return self.reply(400, {"message": "Bad request"})
         with LOCK:
-            mine = label.load("gold_you.json")
+            mine = label.load(answers())
             mine.pop(body["id"], None)
             if body["answer"]:
                 mine[body["id"]] = body["answer"]
-            label.save("gold_you.json", mine)
+            label.save(answers(), mine)
         self.reply(200, {"ok": True})
 
     def log_message(self, *a):

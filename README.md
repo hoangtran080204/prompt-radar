@@ -73,6 +73,7 @@ definition in `eval/label.py`. A person then settles the ones they disagree on a
 ```bash
 python3 eval/label.py status
 python3 eval/review.py      # Yes/No page at http://127.0.0.1:8766
+python3 eval/review.py short  # only the posts listed in ~/.prompt-radar/eval/second_look.json
 ```
 
 ## Cost
