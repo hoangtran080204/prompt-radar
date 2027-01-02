@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Review prompts</title><style>
+:root{color-scheme:light dark;--bg:#f6f7f5;--card:#fff;--ink:#1c2321;--dim:#5d6965;--line:#d9dfdc;--hi:#0b6b57;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#141917;--card:#1d2421;--ink:#e8eeeb;--dim:#9caaa5;--line:#34403b;--hi:#62cdb3;--on:#10201b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:24px 16px 120px}h1{font-size:20px;margin:0 0 4px}
+.dim{color:var(--dim);font-size:14px}progress{width:100%;height:8px;accent-color:var(--hi);margin:12px 0}
+details{margin:8px 0 16px}summary{cursor:pointer;color:var(--hi)}li{margin:4px 0}
+article{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px}
+#text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;margin-top:8px}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1px solid var(--line);padding:12px 16px}
+nav div{max-width:728px;margin:auto;display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;padding:12px 16px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer}
+button.main{flex:1;min-width:90px;font-weight:600}button:hover{border-color:var(--hi)}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--hi);color:var(--on);border-color:var(--hi)}
+:focus-visible{outline:2px solid var(--hi);outline-offset:2px}a{color:var(--hi)}</style></head><body><main>
+<h1>Does this post include a prompt someone else could reuse?</h1>
+<div class="dim" id="count" role="status">Loading…</div><progress id="bar" max="1" value="0" aria-label="Progress"></progress>
+<details><summary>What counts as Yes</summary><ul>
+<li><b>Yes:</b> the actual prompt text is in the post, and someone else could reuse or adapt it. One line is enough.</li>
+<li><b>Yes:</b> a prompt for a specific image, video, game or app.</li>
+<li><b>No:</b> a one-off request that only makes sense for that person.</li>
+<li><b>No:</b> only a command, slash command or skill name, without instructions.</li>
+<li><b>No:</b> the prompt is only promised, linked, or in an image.</li>
+<li><b>No:</b> questions, jokes or advice aimed at people.</li></ul></details>
+<article id="card" hidden><div class="dim"><span id="who"></span> · <a id="link" target="_blank" rel="noopener noreferrer">Open the tweet</a></div><div id="text" tabindex="0"></div></article>
+<p id="done" hidden>All done, thank you. You can still go back and change any answer.</p></main>
+<nav><div><button id="back">← Back</button><button class="main" data-a="yes">Yes (Y)</button><button class="main" data-a="no">No (N)</button><button class="main" data-a="unsure">Not sure (U)</button><button id="next">Skip →</button></div></nav><script>
+const $=i=>document.getElementById(i),answers=[...document.querySelectorAll('[data-a]')];let q=[],at=0,busy=false;
+function draw(){const p=q[at],n=q.filter(x=>x.answer).length;$('count').textContent=q.length?`${n} of ${q.length} answered`:'Nothing to review yet.';
+ $('bar').max=q.length||1;$('bar').value=n;$('card').hidden=!p;$('done').hidden=!q.length||n<q.length;
+ $('back').disabled=at<=0;$('next').disabled=at>=q.length-1;
+ for(const b of answers){b.disabled=!p;b.setAttribute('aria-pressed',!!p&&p.answer===b.dataset.a)}
+ if(!p)return;$('who').textContent='@'+p.author;$('link').href=`https://x.com/${encodeURIComponent(p.author)}/status/${p.id}`;$('text').textContent=p.text;$('text').scrollTop=0}
+async function answer(a){const p=q[at];if(!p||busy)return;busy=true;
+ try{const r=await fetch('/api/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:p.id,answer:a})});if(!r.ok)throw 0;
+  p.answer=a;const k=q.findIndex((x,i)=>i>at&&!x.answer),j=k<0?q.findIndex(x=>!x.answer):k;if(j>=0)at=j;draw()}
+ catch{$('count').textContent='That answer was not saved. Is the review page still running in the terminal?'}busy=false}
+const move=d=>{at=Math.max(0,Math.min(q.length-1,at+d));draw()};
+for(const b of answers)b.onclick=()=>answer(b.dataset.a);$('back').onclick=()=>move(-1);$('next').onclick=()=>move(1);
+addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;const a={y:'yes',n:'no',u:'unsure'}[e.key.toLowerCase()];
+ if(a){e.preventDefault();answer(a)}else if(e.key==='ArrowLeft')move(-1);else if(e.key==='ArrowRight')move(1)});
+fetch('/api/queue').then(r=>r.json()).then(d=>{q=d;const k=q.findIndex(x=>!x.answer);at=Math.max(0,k);draw()}).catch(()=>$('count').textContent='Could not load the posts.');
+</script></body></html>

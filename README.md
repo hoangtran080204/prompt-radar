@@ -61,6 +61,16 @@ but on a manual read only 7 were clearly prompts worth saving. The junk was most
 
 Averaging Clef-flash with the newer Clef-2 looked perfect on the first set, then gave 11 false alarms here, so it is not used.
 
+### Fixing the answer key
+
+Those labels came from a vague definition, so they are being redone. Claude Opus and Sonnet each label every post separately with the
+definition in `eval/label.py`, and a person settles the ones they disagree on. Tweets and labels stay in `~/.prompt-radar/eval`.
+
+```bash
+python3 eval/label.py status
+python3 eval/review.py      # Yes/No page at http://127.0.0.1:8766
+```
+
 ## Cost
 
 Free in normal use. Post data comes from FxTwitter's public endpoint. Cloudflare's free plan allows 10,000 neurons a day, enough for
