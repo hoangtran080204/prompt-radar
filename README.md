@@ -26,6 +26,7 @@ macOS blocks background jobs from reading Desktop, so this copies `radar.py`, `d
 
 1. **Find posts:** recent posts from `accounts.txt`, X links shared on Hacker News, and links you paste in.
    A line like `!handle` in `accounts.txt` blocks that account, even when someone else reposts it.
+   Posts mostly in Chinese, Japanese, Cyrillic and other non-Latin scripts are skipped for now.
 2. **Decide:** [Clef-flash](https://huggingface.co/Cloudflare/clef-flash), a small decision model on Cloudflare Workers AI, answers
    "does this post contain a prompt I could paste?" with a probability. Posts at 0.45 or more are kept. It also picks the category.
    If a post mentions a prompt but has none, the author's own reply right after it is checked too ("prompt below 👇"), and the next ones

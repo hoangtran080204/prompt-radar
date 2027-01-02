@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """prompt-radar: collect coding and agent prompts shared on X. Standard library only."""
-import argparse, glob, html, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time
+import argparse, glob, html, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unicodedata
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -112,10 +112,18 @@ def blocked():
     return {l[1:].strip().lstrip("@").lower() for l in account_lines() if l[0] == "!"}
 
 
-def hide_blocked(c):
-    """Take stored posts by blocked accounts out of the library, except ones you starred or added. Returns how many."""
+def other_script(text):
+    """True when much of a post is in Chinese, Japanese, Arabic, Cyrillic and so on. Languages written in Latin letters are not noticed."""
+    plain = unicodedata.normalize("NFKC", re.sub(r"https?://\S+|@\w+", "", text))  # decorative fonts become normal letters
+    letters = [ch for ch in plain if ch.isalpha()]
+    return sum(ord(ch) > 0x24F for ch in letters) >= 0.3 * max(1, len(letters))
+
+
+def hide_skipped(c):
+    """Take stored posts by blocked accounts or in other scripts out of the library, except ones you starred or added. Returns how many."""
     off = sorted(blocked())
-    n = c.execute(f"UPDATE posts SET state='blocked' WHERE lower(author) IN ({','.join('?' * len(off))}) "
+    c.create_function("other_script", 1, lambda t: other_script(t or ""))
+    n = c.execute(f"UPDATE posts SET state='blocked' WHERE (lower(author) IN ({','.join('?' * len(off))}) OR other_script(text)) "
                   "AND state<>'blocked' AND starred=0 AND source<>'added'", off).rowcount
     # Someone else's copy of a prompt that is now hidden gets its own chance.
     c.execute("UPDATE posts SET state='pending' WHERE state='duplicate' AND key NOT IN "
@@ -166,7 +174,7 @@ def save(c, post, source):
     text = (post.get("text") or "").strip()
     author = (post.get("author") or {}).get("screen_name") or "unknown"
     pid = str(post.get("id") or "")
-    if not pid.isdigit() or not text or (source != "added" and author.lower() in blocked()):
+    if not pid.isdigit() or not text or (source != "added" and (author.lower() in blocked() or other_script(text))):
         return False
     cur = c.execute("INSERT OR IGNORE INTO posts(id,author,url,text,created,likes,source,added,state) VALUES(?,?,?,?,?,?,?,?,?)",
                     (pid, author, f"https://x.com/{author}/status/{pid}", text, post.get("created_timestamp") or 0,
@@ -352,10 +360,11 @@ def classify(c, limit, ask):
 
 
 def follow_ups(c, ask, seconds=40):
-    """Many posts say "prompt below" and give it in the author's next reply. Check posts that mention a prompt but have none.
+    """Many posts say "prompt below" and give it in the author's next reply. Check posts that mention a prompt but have none,
+    and posts with a prompt, because the full version may come next.
     Keep going down the author's replies only while each one is a prompt. Returns (prompts kept, posts not checked yet, errors)."""
     rows = [dict(r) for r in c.execute(
-        "SELECT * FROM posts WHERE state='rejected' AND followed=0 AND parent IS NULL AND (text LIKE '%prompt%' OR text LIKE '%提示词%') "
+        "SELECT * FROM posts WHERE followed=0 AND parent IS NULL AND (state='kept' OR (state='rejected' AND text LIKE '%prompt%')) "
         "ORDER BY CAST(id AS INTEGER) DESC")]
     end, kept, left, errors = time.time() + seconds, 0, 0, []
 
@@ -406,7 +415,7 @@ def recheck():
 
 def collect(days=3, seconds=55, limit=2000, claude=False):
     c = db()
-    hide_blocked(c)
+    hide_skipped(c)
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(hn_ids, days)
         tl, ok, total = timelines(c, seconds)

@@ -137,8 +137,24 @@ class Radar(unittest.TestCase):
             self.assertEqual(radar.read_accounts(), ["other"])
             self.assertFalse(radar.save(self.c, post("5", "prompt: y"), "account"))
             self.assertTrue(radar.save(self.c, post("6", "prompt: z"), "added"))  # you chose this one yourself
-            self.assertEqual(radar.hide_blocked(self.c), 2)
+            self.assertEqual(radar.hide_skipped(self.c), 2)
         self.assertEqual([self.state(i)["state"] for i in "12346"], ["blocked", "pending", "blocked", "pending", "pending"])
+
+    def test_other_scripts_are_skipped_but_decorative_fonts_are_not(self):
+        for text, want in (("参考提示词：每天上午九点分析 Cloudflare 的费用", True), ("Промпт: напиши план", True), ("Next.js 𝚌𝚊𝚌𝚑𝚎𝙻𝚒𝚏𝚎 𝚏𝚞𝚗𝚌", False),
+                           ("Antigravity 反重力 means the same thing in every language", False), ("https://x.com/a 🎅", False), ("", False)):
+            self.assertEqual(radar.other_script(text), want, text)
+        self.assertFalse(radar.save(self.c, post("1", "提示词：写一个计划"), "account"))
+        self.assertTrue(radar.save(self.c, post("1", "提示词：写一个计划"), "added"))
+
+    def test_full_prompt_after_a_short_one_is_found(self):
+        radar.save(self.c, post("1", 'I used "make it faster" on my blog'), "account")
+        radar.classify(self.c, 1, lambda b: [verdict("1", "make it faster")])
+        reply = {**post("2", "Full one: optimize this blog, keep the design"), "replying_to": {"status": "1"}}
+        with mock.patch.object(radar, "own_follow_ups", return_value=[reply]):
+            self.assertEqual(radar.follow_ups(self.c, lambda b: [verdict("2", "optimize this blog, keep the design")])[0], 1)
+        self.assertEqual([self.state(i)["state"] for i in "12"], ["kept", "kept"])
+        self.assertEqual(self.state("2")["parent"], "1")
 
     def test_recheck_keeps_starred_and_added(self):
         for i, source in (("1", "account"), ("2", "account"), ("3", "added")):

@@ -23,7 +23,7 @@ def order(i):
 def queue(posts, a, b):
     """IDs to review, in a fixed shuffled order."""
     off = radar.blocked()
-    both = [i for i in posts if i in a and i in b and posts[i]["author"].lower() not in off]
+    both = [i for i in posts if i in a and i in b and posts[i]["author"].lower() not in off and not radar.other_script(posts[i]["text"])]
     disputed = [i for i in both if a[i]["verdict"] != b[i]["verdict"] or a[i]["verdict"] == "unsure"]
     yes, no = (sorted((i for i in both if a[i]["verdict"] == b[i]["verdict"] == v), key=order) for v in ("yes", "no"))
     return sorted(disputed + yes + no[:CHECKS], key=lambda i: order("q" + i))
