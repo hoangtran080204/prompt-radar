@@ -56,6 +56,11 @@ Posts that look like prompts are over-represented, so these are not everyday rat
 
 Of the 37 prompts found, 30 were copied almost exactly. Scores near 0.5 are the least reliable.
 
+A later check used 1,196 ordinary posts from accounts never seen before. Clef-flash kept 13. Claude Haiku agreed with 11 of them,
+but on a manual read only 7 were clearly prompts worth saving. The junk was mostly short tweets that ask people something.
+
+Averaging Clef-flash with the newer Clef-2 looked perfect on the first set, then gave 11 false alarms here, so it is not used.
+
 ## Cost
 
 Free in normal use. Post data comes from FxTwitter's public endpoint. Cloudflare's free plan allows 10,000 neurons a day, enough for
