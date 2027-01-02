@@ -19,6 +19,10 @@ def main(args):
         HOME.mkdir(exist_ok=True)
         for name in ("radar.py", "detect.py", "accounts.txt"):
             shutil.copy2(ROOT / name, HOME / name)
+        if (ROOT / ".env").exists():  # your Cloudflare token, readable only by you
+            (HOME / ".env").touch(mode=0o600)
+            (HOME / ".env").chmod(0o600)
+            shutil.copyfile(ROOT / ".env", HOME / ".env")
         PLIST.parent.mkdir(parents=True, exist_ok=True)
         log = str(HOME / "collect.log")
         PLIST.write_bytes(plistlib.dumps({

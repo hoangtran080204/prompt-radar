@@ -19,35 +19,47 @@ python3 schedule.py on 9    # every day at 9:00
 python3 schedule.py off
 ```
 
-macOS blocks background jobs from reading Desktop, so this copies `radar.py`, `detect.py` and `accounts.txt` to `~/.prompt-radar`.
+macOS blocks background jobs from reading Desktop, so this copies `radar.py`, `detect.py`, `accounts.txt` and `.env` to `~/.prompt-radar`.
 **Run `schedule.py on` again after editing any of them.** The database and `collect.log` are also in `~/.prompt-radar`.
 
 ## How it works
 
 1. **Find posts:** recent posts from `accounts.txt`, X links shared on Hacker News, and links you paste in.
-2. **Detect:** `detect.py` looks for a cue ("paste this", "my prompt", "say:") followed by a quote, block or template.
-   No AI is involved. Links you paste in are always kept.
-3. **Store:** duplicates are hidden, and the rest appear in the dashboard.
+2. **Decide:** [Clef-flash](https://huggingface.co/Cloudflare/clef-flash), a small decision model on Cloudflare Workers AI, answers
+   "does this post contain a prompt I could paste?" with a probability. Posts at 0.45 or more are kept. It also picks the category.
+3. **Cut:** `detect.py` finds the prompt inside the post by its quotes and layout. If it finds nothing, Clef-flash picks the first and last line.
+4. **Store:** duplicates are hidden, and the rest appear in the dashboard. Links you paste in are always kept.
 
-`python3 radar.py collect --claude` lets Claude Haiku decide instead. It needs Claude Code, signed in.
+If Cloudflare is unavailable, posts wait for the next run. `python3 radar.py recheck` queues all stored posts to be sorted again.
 
-### How good are the rules?
+### Setup
 
-Tested on 205 posts not used to write them, with Claude's verdicts as the reference (10 prompts):
+Create a free Cloudflare account and a Workers AI API token, then put both in a `.env` file here. Git ignores it.
+
+```
+CLOUDFLARE_ACCOUNT_ID=...
+CLOUDFLARE_API_TOKEN=...
+```
+
+Without it, `detect.py` decides alone, which is much less accurate. `collect --claude` uses your Claude Code login instead.
+
+### How good is it?
+
+Measured on 466 posts from accounts not used for tuning, 41 of them prompts. Claude Haiku made the reference labels, and a few are debatable.
+Posts that look like prompts are over-represented, so these are not everyday rates.
 
 | Method | Prompts found | False alarms |
 |---|---|---|
-| The word "prompt" | 7 | 24 |
-| "prompt" plus a colon, semicolon or quote mark | 7 | 20 |
-| Small semantic model | 7 | 48 |
-| **`detect.py`** | **7** | **1** |
+| Hand-written rules | 31 | 14 |
+| Clef (27B), cutoff 0.5 | 35 | 6 |
+| **Clef-flash (9B), cutoff 0.45** | **37** | **3** |
 
-This is a small sample, so expect the numbers to move.
+Of the 37 prompts found, 30 were copied almost exactly. Scores near 0.5 are the least reliable.
 
 ## Cost
 
-There are no paid APIs. Post data comes from FxTwitter's public endpoint. Detection runs on your machine.
-With `--claude`, sorting uses your Claude Code login and counts toward your plan's usage limits.
+Free in normal use. Post data comes from FxTwitter's public endpoint. Cloudflare's free plan allows 10,000 neurons a day, enough for
+several thousand posts, and returns an error instead of a bill when it runs out.
 
 ## Limits
 

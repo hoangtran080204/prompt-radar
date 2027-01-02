@@ -12,9 +12,6 @@ DB = Path(os.environ.get("PROMPT_RADAR_DB", Path.home() / ".prompt-radar" / "rad
 FX = "https://api.fxtwitter.com/2"
 HN = "https://hn.algolia.com/api/v1/search_by_date"
 LINK = re.compile(r"(?:x|twitter|fxtwitter|fixupx)\.com/\w{1,15}/status/(\d{1,20})", re.I)
-HINT = re.compile(
-    r"prompt|claude\.md|agents\.md|skill\.md|\bskills?\b|system message|slash command|"
-    r"you are an? |act as |claude code|codex|cursor|copy.?paste|paste this|\bagents?\b", re.I)
 RETRY_WAIT = 1.5
 CATEGORIES = ["coding", "agents", "research", "writing", "work", "image-video", "other"]
 SCHEMA = {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {
@@ -38,9 +35,11 @@ def db():
     c.executescript("""
     CREATE TABLE IF NOT EXISTS posts(id TEXT PRIMARY KEY, author TEXT, url TEXT, text TEXT, created INTEGER,
       likes INTEGER, source TEXT, added INTEGER, state TEXT, title TEXT, category TEXT, prompt TEXT,
-      key TEXT, starred INTEGER DEFAULT 0);
+      key TEXT, starred INTEGER DEFAULT 0, score REAL);
     CREATE TABLE IF NOT EXISTS accounts(handle TEXT PRIMARY KEY, last_ok INTEGER DEFAULT 0, last_try INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS runs(at INTEGER, summary TEXT);""")
+    if "score" not in [r[1] for r in c.execute("PRAGMA table_info(posts)")]:
+        c.execute("ALTER TABLE posts ADD COLUMN score REAL")
     return c
 
 
@@ -128,14 +127,105 @@ def save(c, post, source):
     pid = str(post.get("id") or "")
     if not pid.isdigit() or not text:
         return False
-    state = "pending" if source == "added" or HINT.search(text) or detect.find(text) else "filtered"
     cur = c.execute("INSERT OR IGNORE INTO posts(id,author,url,text,created,likes,source,added,state) VALUES(?,?,?,?,?,?,?,?,?)",
                     (pid, author, f"https://x.com/{author}/status/{pid}", text, post.get("created_timestamp") or 0,
-                     post.get("likes") or 0, source, int(time.time()), state))
+                     post.get("likes") or 0, source, int(time.time()), "pending"))
     return cur.rowcount == 1
 
 
-# ---- classification ----
+# ---- classification: each judge takes posts and returns one verdict per post ----
+
+CLEF = "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/@cf/cloudflare/clef-flash"
+CUTOFF = 0.45  # chosen on one set of accounts, then checked on others: see README
+IS_PROMPT = {"p": {
+    "type": "noul",
+    "instructions": "Does this social media post contain the actual text of a prompt that a reader could copy and paste into an AI tool?",
+    "criteria": {"true": "The post itself includes reusable prompt text: an instruction written to an AI, an agent instruction, or rules-file content.",
+                 "false": "The post only talks about AI, prompts or products, shares news or opinions, or promises or links to a prompt without including it."}}}
+TOPIC = {"type": "choice", "instructions": "What is the prompt in this post for?", "criteria": {
+    "coding": "Writing, reviewing, testing or fixing software", "agents": "Setting up or directing AI agents, skills or automations",
+    "research": "Finding, comparing or explaining information", "writing": "Writing or editing text",
+    "work": "Business, planning, career or personal organisation", "image-video": "Making images, video, 3D or games visuals",
+    "other": "Anything else"}}
+
+
+def settings():
+    """Cloudflare settings from the environment or a .env file next to this script. Never print these."""
+    found = {}
+    if (ROOT / ".env").exists():
+        for line in (ROOT / ".env").read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                found[k.strip()] = v.strip().strip("\"'")
+    return tuple(os.environ.get(k) or found.get(k) for k in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"))
+
+
+def clef(state, questions):
+    account, token = settings()
+    body = json.dumps({"model": "clef-flash", "state": state, "questions": questions}).encode()
+    req = urllib.request.Request(CLEF.format(account), body, {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)["result"]["answers"]
+        except urllib.error.HTTPError as e:
+            why = f"Cloudflare error {e.code}: {e.read()[:150].decode(errors='replace')}"
+            if e.code < 500:  # wrong token or daily free limit reached: retrying will not help
+                raise RuntimeError(why)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            why = f"Cloudflare error: {type(e).__name__}"
+        time.sleep(RETRY_WAIT)
+    raise RuntimeError(why)
+
+
+def cut_with_clef(text):
+    """Ask where the prompt starts and ends. Returns (prompt, category)."""
+    parts = detect.pieces(text)[:120]
+    options = {str(k): None for k in range(1, len(parts) + 1)}
+    questions = {"topic": TOPIC}
+    if len(parts) > 1:
+        questions["start"] = {"type": "choice", "criteria": options, "instructions":
+                              "The post is split into numbered pieces. It contains a prompt meant to be pasted into an AI tool, usually "
+                              "surrounded by the author's own commentary. Which piece is the FIRST piece of the prompt text itself (not the introduction to it)?"}
+        questions["end"] = {"type": "choice", "criteria": options, "instructions":
+                            "Which piece is the LAST piece of that same prompt text, before the author's closing commentary, links or sign-off?"}
+    answers = clef("\n".join(f"[{k}] {text[a:b].strip()[:400]}" for k, (a, b) in enumerate(parts, 1)), questions)
+    if len(parts) < 2:
+        return text, answers["topic"]["choice"]
+    first, last = (answers[q]["probabilities"] for q in ("start", "end"))
+    a, b = max(((a, b) for a in range(len(parts)) for b in range(a, len(parts))),
+               key=lambda x: first.get(str(x[0] + 1), 0) * last.get(str(x[1] + 1), 0))
+    s = text[parts[a][0]:parts[b][1]].strip()
+    return (s[1:-1].strip() if s[:1] in "\"“" and s[-1:] in "\"”" else s), answers["topic"]["choice"]
+
+
+def ask_clef(posts):
+    """A small decision model decides; structure or the model then cuts out the prompt. Finished posts survive a later error."""
+    items = []
+    try:
+        for p in posts:
+            score = clef(p["text"][:4000], IS_PROMPT)["p"]["noul"]
+            item = {"id": p["id"], "is_prompt": score >= CUTOFF, "score": score, "title": "", "category": "other", "prompt": ""}
+            if item["is_prompt"]:
+                cut, item["category"] = cut_with_clef(p["text"])
+                item["prompt"] = detect.find(p["text"]) or cut
+                item["title"] = detect.title(item["prompt"])
+            items.append(item)
+    except RuntimeError:
+        if not items:
+            raise
+    return items
+
+
+def ask_rules(posts):
+    """Fallback without any account. It misses more and lets more junk in."""
+    found = [(p["id"], detect.find(p["text"])) for p in posts]
+    return [{"id": i, "is_prompt": bool(s), "prompt": s or "", "title": detect.title(s or ""), "category": detect.category(s or "")} for i, s in found]
+
+
+def default_judge():
+    return ask_clef if all(settings()) else ask_rules
+
 
 def find_claude():
     override = os.environ.get("PROMPT_RADAR_CLAUDE")
@@ -183,35 +273,20 @@ def apply(c, post, item):
     """Save one verdict. A prompt that is not word for word in the post is replaced by the full post."""
     prompt = item["prompt"].strip()
     if not item["is_prompt"] or not prompt:
-        c.execute("UPDATE posts SET state='rejected' WHERE id=?", (post["id"],))
+        c.execute("UPDATE posts SET state='rejected', score=? WHERE id=?", (item.get("score"), post["id"]))
         return "rejected"
     if squash(prompt) not in squash(post["text"]):
         prompt = post["text"]
     key = dedupe_key(prompt) or post["id"]
     dup = c.execute("SELECT 1 FROM posts WHERE state='kept' AND key=? AND id<>?", (key, post["id"])).fetchone()
     state = "duplicate" if dup else "kept"
-    c.execute("UPDATE posts SET state=?, title=?, category=?, prompt=?, key=? WHERE id=?",
-              (state, item["title"][:120], item["category"], prompt, key, post["id"]))
+    c.execute("UPDATE posts SET state=?, title=?, category=?, prompt=?, key=?, score=? WHERE id=?",
+              (state, item["title"][:120], item["category"], prompt, key, item.get("score"), post["id"]))
     return state
 
 
-def classify_rules(c):
-    """Sort every waiting post by its structure. Skipped posts are rechecked each run, so better rules reach old posts."""
-    counts = {"kept": 0, "duplicate": 0, "rejected": 0}
-    for post in [dict(r) for r in c.execute("SELECT * FROM posts WHERE state IN ('pending','filtered') ORDER BY CAST(id AS INTEGER)")]:
-        prompt = detect.find(post["text"])
-        if prompt:
-            counts[apply(c, post, {"is_prompt": True, "prompt": prompt, "title": detect.title(prompt),
-                                   "category": detect.category(prompt)})] += 1
-        elif post["state"] == "pending":
-            c.execute("UPDATE posts SET state='filtered' WHERE id=?", (post["id"],))
-            counts["rejected"] += 1
-    c.commit()
-    return counts, []
-
-
-def classify(c, limit, ask=ask_claude):
-    """Posts stay pending when Claude fails or skips them, so the next run tries again."""
+def classify(c, limit, ask):
+    """Posts stay pending when the judge fails or skips them, so the next run tries again."""
     rows = [dict(r) for r in c.execute(
         "SELECT * FROM posts WHERE state='pending' ORDER BY source='added' DESC, CAST(id AS INTEGER) DESC LIMIT ?", (limit,))]
     batches = [rows[i:i + 10] for i in range(0, len(rows), 10)]
@@ -235,7 +310,16 @@ def classify(c, limit, ask=ask_claude):
     return counts, errors
 
 
-def collect(days=3, seconds=55, limit=100, claude=False):
+def recheck():
+    """Queue every post again except the ones you starred or added, for use after the detector changes."""
+    c = db()
+    n = c.execute("UPDATE posts SET state='pending' WHERE starred=0 AND source<>'added'").rowcount
+    c.commit()
+    print(f"{n} posts queued. They are sorted in the next collect run.")
+    return 0
+
+
+def collect(days=3, seconds=55, limit=2000, claude=False):
     c = db()
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(hn_ids, days)
@@ -254,14 +338,14 @@ def collect(days=3, seconds=55, limit=100, claude=False):
             else:
                 failed += 1
     c.commit()
-    counts, errors = classify(c, limit) if claude else classify_rules(c)
+    counts, errors = classify(c, limit, ask_claude if claude else default_judge())
     waiting = c.execute("SELECT count(*) FROM posts WHERE state='pending'").fetchone()[0]
     s = (f"{new} new posts, {counts['kept']} prompts kept, {counts['duplicate']} duplicates, {counts['rejected']} rejected, "
          f"{waiting} waiting. Accounts reached: {ok}/{total}. Hacker News posts not fetched: {failed}/{len(want)}.")
     if hn_errors:
         s += f" Hacker News searches failed: {hn_errors}/2."
     if errors:
-        s += f" Claude errors: {len(errors)} ({errors[0]})"
+        s += f" Sorting errors: {len(errors)} ({errors[0]})"
     c.execute("INSERT INTO runs VALUES(?,?)", (int(time.time()), s))
     c.commit()
     print(s)
@@ -286,9 +370,15 @@ def add(link):
             return False, "That post has no text to read."
     c.commit()
     post = dict(c.execute("SELECT * FROM posts WHERE id=?", (m[1],)).fetchone())
-    prompt = detect.find(post["text"]) or post["text"]  # you chose this post, so keep it either way
+    prompt, topic = detect.find(post["text"]), None  # you chose this post, so keep it either way
+    try:
+        cut, topic = cut_with_clef(post["text"]) if all(settings()) else (None, None)
+        prompt = prompt or cut
+    except RuntimeError:
+        pass
+    prompt = prompt or post["text"]
     state = apply(c, post, {"is_prompt": True, "prompt": prompt, "title": detect.title(prompt),
-                            "category": detect.category(prompt)})
+                            "category": topic or detect.category(prompt)})
     c.commit()
     return state == "kept", {"kept": "Added to your library.", "duplicate": "You already have this prompt."}[state]
 
@@ -356,8 +446,9 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("collect", help="find and sort new posts")
     r.add_argument("--days", type=int, default=3, help="how far back to search Hacker News")
-    r.add_argument("--limit", type=int, default=100, help="most posts to send to Claude, with --claude")
-    r.add_argument("--claude", action="store_true", help="let Claude decide instead of the built-in rules")
+    r.add_argument("--limit", type=int, default=2000, help="most posts to sort in one run")
+    r.add_argument("--claude", action="store_true", help="let Claude decide instead, using your Claude plan")
+    sub.add_parser("recheck", help="sort all stored posts again in the next run")
     a = sub.add_parser("add", help="add one X post by link")
     a.add_argument("url")
     s = sub.add_parser("serve", help="open the dashboard")
@@ -365,6 +456,8 @@ def main():
     o = p.parse_args()
     if o.cmd == "collect":
         return collect(o.days, limit=o.limit, claude=o.claude)
+    if o.cmd == "recheck":
+        return recheck()
     if o.cmd == "add":
         ok, msg = add(o.url)
         print(msg)

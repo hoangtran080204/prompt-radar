@@ -26,11 +26,10 @@ class Radar(unittest.TestCase):
     def state(self, pid):
         return self.c.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
 
-    def test_save_once_and_filter(self):
+    def test_save_once_and_skip_empty(self):
         self.assertTrue(radar.save(self.c, post("1", "My prompt: do X"), "account"))
         self.assertFalse(radar.save(self.c, post("1", "My prompt: do X"), "account"))
-        radar.save(self.c, post("2", "Lovely weather"), "account")
-        self.assertEqual(self.state("2")["state"], "filtered")
+        self.assertFalse(radar.save(self.c, post("2", "  "), "account"))
 
     def test_verdicts_duplicates_and_invented_text(self):
         for i in "1234":
@@ -61,17 +60,46 @@ class Radar(unittest.TestCase):
         for text, want in cases.items():
             self.assertEqual(detect.find(text), want)
 
-    def test_rules_sort_without_claude_and_recheck_skipped_posts(self):
+    def test_rules_sort_without_an_account(self):
         radar.save(self.c, post("1", "New prompt caching docs are out"), "account")
         radar.save(self.c, post("2", 'Try this prompt: "Review my code and list every bug you can find."'), "account")
-        self.c.execute("UPDATE posts SET state='filtered' WHERE id='2'")
-        with mock.patch.object(radar, "ask_claude", side_effect=AssertionError):
-            counts, errors = radar.classify_rules(self.c)
+        counts, errors = radar.classify(self.c, 10, radar.ask_rules)
         self.assertEqual((counts["kept"], counts["rejected"], errors), (1, 1, []))
-        self.assertEqual((self.state("1")["state"], self.state("2")["category"]), ("filtered", "coding"))
+        self.assertEqual((self.state("1")["state"], self.state("2")["category"]), ("rejected", "coding"))
+
+    def test_clef_decides_cuts_and_sorts(self):
+        text = "This one is great\nList every bug in this repo\nThen fix the worst one\nEnjoy!"
+        radar.save(self.c, post("1", text), "account")
+        radar.save(self.c, post("2", "Prompts are dead"), "account")
+        def clef(state, questions):
+            if "p" in questions:
+                return {"p": {"noul": 0.9 if "bug" in state else 0.1}}
+            return {"topic": {"choice": "coding"}, "start": {"probabilities": {"1": .1, "2": .9}}, "end": {"probabilities": {"1": .5, "3": .4}}}
+        with mock.patch.object(radar, "clef", clef):
+            counts, errors = radar.classify(self.c, 10, radar.ask_clef)
+        self.assertEqual((counts["kept"], counts["rejected"], errors), (1, 1, []))
+        self.assertEqual(self.state("1")["prompt"], "List every bug in this repo\nThen fix the worst one")
+        self.assertEqual((self.state("1")["category"], self.state("2")["score"]), ("coding", 0.1))
+
+    def test_clef_limit_keeps_finished_posts_and_retries_the_rest(self):
+        for i in "12":
+            radar.save(self.c, post(i, "hello"), "account")
+        answers = [{"p": {"noul": 0.1}}, RuntimeError("Cloudflare error 429")]
+        with mock.patch.object(radar, "clef", side_effect=answers):
+            radar.classify(self.c, 10, radar.ask_clef)
+        self.assertEqual(sorted(self.state(i)["state"] for i in "12"), ["pending", "rejected"])
+
+    def test_recheck_keeps_starred_and_added(self):
+        for i, source in (("1", "account"), ("2", "account"), ("3", "added")):
+            radar.save(self.c, post(i, "x"), source)
+        self.c.execute("UPDATE posts SET state='kept', starred=(id='2')")
+        self.c.commit()
+        radar.recheck()
+        self.assertEqual([self.state(i)["state"] for i in "123"], ["pending", "kept", "kept"])
 
     def test_added_link_is_kept_without_claude(self):
-        with mock.patch.object(radar, "fetch_post", lambda _: (post("9", "No clear prompt here"), None)):
+        with mock.patch.object(radar, "fetch_post", lambda _: (post("9", "No clear prompt here"), None)), \
+                mock.patch.object(radar, "settings", lambda: (None, None)):
             self.assertTrue(radar.add("https://x.com/a/status/9")[0])
         self.assertEqual(self.state("9")["state"], "kept")
 
