@@ -124,6 +124,22 @@ class Radar(unittest.TestCase):
             self.assertEqual(radar.follow_ups(self.c, boom), (0, 1, ["limit reached"]))
             self.assertEqual(radar.follow_ups(self.c, lambda b: [verdict("11", "Prompt: x")])[0], 1)
 
+    def test_blocked_accounts_are_never_saved_and_leave_the_library(self):
+        for i in "123":
+            radar.save(self.c, post(i, "prompt: x"), "account")
+        radar.classify(self.c, 1, lambda b: [verdict("3", "prompt: x")])
+        other = {**post("4", "prompt: x"), "author": {"screen_name": "other"}}
+        radar.save(self.c, other, "account")
+        radar.classify(self.c, 1, lambda b: [verdict("4", "prompt: x")])
+        self.assertEqual(self.state("4")["state"], "duplicate")
+        self.c.execute("UPDATE posts SET starred=1 WHERE id='2'")
+        with mock.patch.object(radar, "account_lines", return_value=["other", "someone", "!@SomeOne"]):
+            self.assertEqual(radar.read_accounts(), ["other"])
+            self.assertFalse(radar.save(self.c, post("5", "prompt: y"), "account"))
+            self.assertTrue(radar.save(self.c, post("6", "prompt: z"), "added"))  # you chose this one yourself
+            self.assertEqual(radar.hide_blocked(self.c), 2)
+        self.assertEqual([self.state(i)["state"] for i in "12346"], ["blocked", "pending", "blocked", "pending", "pending"])
+
     def test_recheck_keeps_starred_and_added(self):
         for i, source in (("1", "account"), ("2", "account"), ("3", "added")):
             radar.save(self.c, post(i, "x"), source)

@@ -97,9 +97,31 @@ def hn_ids(days):
     return sorted(ids, key=int, reverse=True), errors
 
 
-def read_accounts():
+def account_lines():
     lines = (ROOT / "accounts.txt").read_text().splitlines()
-    return [h for h in (l.split("#")[0].strip().lstrip("@") for l in lines) if h]
+    return [h for h in (l.split("#")[0].strip() for l in lines) if h]
+
+
+def read_accounts():
+    off = blocked()
+    return [h for h in (l.lstrip("@") for l in account_lines() if l[0] != "!") if h.lower() not in off]
+
+
+def blocked():
+    """Accounts never to collect from, in lower case: the lines that start with ! in accounts.txt."""
+    return {l[1:].strip().lstrip("@").lower() for l in account_lines() if l[0] == "!"}
+
+
+def hide_blocked(c):
+    """Take stored posts by blocked accounts out of the library, except ones you starred or added. Returns how many."""
+    off = sorted(blocked())
+    n = c.execute(f"UPDATE posts SET state='blocked' WHERE lower(author) IN ({','.join('?' * len(off))}) "
+                  "AND state<>'blocked' AND starred=0 AND source<>'added'", off).rowcount
+    # Someone else's copy of a prompt that is now hidden gets its own chance.
+    c.execute("UPDATE posts SET state='pending' WHERE state='duplicate' AND key NOT IN "
+              "(SELECT key FROM posts WHERE state='kept' AND key IS NOT NULL)")
+    c.commit()
+    return n
 
 
 def timelines(c, seconds):
@@ -144,7 +166,7 @@ def save(c, post, source):
     text = (post.get("text") or "").strip()
     author = (post.get("author") or {}).get("screen_name") or "unknown"
     pid = str(post.get("id") or "")
-    if not pid.isdigit() or not text:
+    if not pid.isdigit() or not text or (source != "added" and author.lower() in blocked()):
         return False
     cur = c.execute("INSERT OR IGNORE INTO posts(id,author,url,text,created,likes,source,added,state) VALUES(?,?,?,?,?,?,?,?,?)",
                     (pid, author, f"https://x.com/{author}/status/{pid}", text, post.get("created_timestamp") or 0,
@@ -384,6 +406,7 @@ def recheck():
 
 def collect(days=3, seconds=55, limit=2000, claude=False):
     c = db()
+    hide_blocked(c)
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(hn_ids, days)
         tl, ok, total = timelines(c, seconds)

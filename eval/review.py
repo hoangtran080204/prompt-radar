@@ -4,15 +4,16 @@
 Shows every post where Opus and Sonnet disagree or are unsure, every post they both called a prompt, and a few they both rejected.
 The page never says which is which. Answers are saved to ~/.prompt-radar/eval/gold_you.json after every click.
 """
-import hashlib, json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import hashlib, json, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import label
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
+import label, radar
 
 PORT = 8766
 PAGE = Path(__file__).resolve().parent / "review.html"
 CHECKS = 15  # posts both models rejected that are mixed in
+LOCK = threading.Lock()  # so two quick clicks cannot overwrite each other's answer
 
 
 def order(i):
@@ -21,19 +22,23 @@ def order(i):
 
 def queue(posts, a, b):
     """IDs to review, in a fixed shuffled order."""
-    both = [i for i in posts if i in a and i in b]
+    off = radar.blocked()
+    both = [i for i in posts if i in a and i in b and posts[i]["author"].lower() not in off]
     disputed = [i for i in both if a[i]["verdict"] != b[i]["verdict"] or a[i]["verdict"] == "unsure"]
     yes, no = (sorted((i for i in both if a[i]["verdict"] == b[i]["verdict"] == v), key=order) for v in ("yes", "no"))
     return sorted(disputed + yes + no[:CHECKS], key=lambda i: order("q" + i))
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # drop connections the browser opens and never uses
+
     def reply(self, code, body, kind="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -51,9 +56,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             return self.reply(200, PAGE.read_bytes(), "text/html")
         if self.path == "/api/queue":
-            posts, mine = label.load("posts.json"), label.load("gold_you.json")
+            with LOCK:
+                posts, mine = label.load("posts.json"), label.load("gold_you.json")
             ids = queue(posts, label.load("gold_opus.json"), label.load("gold_sonnet.json"))
-            ids = [i for i in mine if i in posts and i not in ids] + ids  # answered posts never disappear
+            off = radar.blocked()
+            # Answered posts come first, behind the Back button, so everything ahead is new.
+            ids = [i for i in mine if i in posts and posts[i]["author"].lower() not in off] + [i for i in ids if i not in mine]
             return self.reply(200, [{"id": i, "author": posts[i]["author"], "text": posts[i]["text"], "answer": mine.get(i)} for i in ids])
         self.reply(404, {"message": "Not found"})
 
@@ -69,11 +77,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             return self.reply(400, {"message": "Bad request"})
-        mine = label.load("gold_you.json")
-        mine.pop(body["id"], None)
-        if body["answer"]:
-            mine[body["id"]] = body["answer"]
-        label.save("gold_you.json", mine)
+        with LOCK:
+            mine = label.load("gold_you.json")
+            mine.pop(body["id"], None)
+            if body["answer"]:
+                mine[body["id"]] = body["answer"]
+            label.save("gold_you.json", mine)
         self.reply(200, {"ok": True})
 
     def log_message(self, *a):
@@ -83,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"Review page: http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
     try:
-        # One request at a time, so two quick clicks cannot overwrite each other's answer.
-        HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        # One thread per connection: browsers open idle ones, and a single thread would freeze on them.
+        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
     except KeyboardInterrupt:
         pass

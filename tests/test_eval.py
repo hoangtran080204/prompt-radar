@@ -1,5 +1,5 @@
-import json, sys, tempfile, threading, unittest, urllib.error, urllib.request
-from http.server import HTTPServer
+import json, socket, sys, tempfile, threading, unittest, urllib.error, urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "eval"))
@@ -20,7 +20,7 @@ class Review(unittest.TestCase):
         label.save("posts.json", {i: {"author": "a", "text": "post " + i} for i in "12345"})
         label.save("gold_opus.json", {"1": v("yes"), "2": v("unsure"), "3": v("yes"), "4": v("no")})
         label.save("gold_sonnet.json", {"1": v("no"), "2": v("unsure"), "3": v("yes"), "4": v("no")})
-        s = HTTPServer(("127.0.0.1", 0), review.Handler)
+        s = ThreadingHTTPServer(("127.0.0.1", 0), review.Handler)
         threading.Thread(target=s.serve_forever, daemon=True).start()
         self.addCleanup(s.server_close)
         self.addCleanup(s.shutdown)
@@ -38,6 +38,20 @@ class Review(unittest.TestCase):
             self.assertEqual(sorted(p["id"] for p in self.call("/api/queue")), ["1", "2", "3"])
         self.assertEqual(sorted(p["id"] for p in q), ["1", "2", "3", "4"])  # 5 is not labelled by both yet
         self.assertEqual(set(q[0]), {"id", "author", "text", "answer"})
+
+    def test_idle_browser_connection_does_not_freeze_the_page(self):
+        with socket.create_connection(("127.0.0.1", int(self.base.rsplit(":", 1)[1]))):
+            r = urllib.request.Request(self.base + "/api/answer", b'{"id": "1", "answer": "yes"}', {"Content-Type": "application/json"})
+            with urllib.request.urlopen(r, timeout=3) as f:
+                self.assertEqual(json.load(f), {"ok": True})
+
+    def test_answered_posts_come_first_and_blocked_accounts_are_left_out(self):
+        last = self.call("/api/queue")[-1]["id"]
+        self.call("/api/answer", {"id": last, "answer": "yes"})
+        self.assertEqual([p["id"] for p in self.call("/api/queue") if p["answer"]], [last])
+        self.assertEqual(self.call("/api/queue")[0]["id"], last)
+        with mock.patch.object(review.radar, "blocked", return_value={"a"}):
+            self.assertEqual(self.call("/api/queue"), [])
 
     def test_answers_are_saved_changed_and_checked(self):
         self.call("/api/answer", {"id": "1", "answer": "yes"})

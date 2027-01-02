@@ -1,4 +1,4 @@
-# One X handle per line. Edit freely.
+# One X handle per line. Edit freely. A line starting with ! blocks that account, even when others repost it.
 # Chosen from who AI coding insiders follow on X, then by how often recent posts share tips (January 2027).
 # Anthropic / Claude Code
 bcherny
@@ -67,6 +67,10 @@ doodlestein
 GeoffreyHuntley
 dotey
 emollick
+gregisenberg
+coreyganim
 # Prompt sharers: less known, but they post the most copyable prompts
-godofprompt
 alex_prompter
+# Blocked: mostly recycles what other people said
+!godofprompt
+!botskills101
